@@ -126,6 +126,7 @@ footer{border-top:1px solid var(--line);padding:18px 0 27px;color:var(--muted);f
 </section>
 <section id="catalog" aria-labelledby="ingredientTitle">
   <div class="section-title"><h2 id="ingredientTitle">Ingredientes</h2><p class="count" id="ingredientCount"></p></div>
+  <p class="count">Elegí un ingrediente para ver las recetas que lo usan. Buscá en todo el recetario.</p>
   <div class="ingredients" id="ingredients"></div>
   <button id="exploreMore" class="action secondary explore-more" type="button" hidden>Ver más ingredientes</button>
 </section>
@@ -887,13 +888,13 @@ function renderCards() {
   byId("bookDirect").hidden = !byDrink && !(state.view === "explore" && ingredient);
   const lab = state.view === "lab";
   const query = normalize(state.query.trim());
-  byId("resultTitle").textContent = favorites ? "Tus favoritos" : lab ? "Tus combinaciones" : byDrink ? "Maridajes por bebida" : (ingredient?.name || "Combinaciones");
+  byId("resultTitle").textContent = favorites ? "Tus favoritos" : lab ? "Tus combinaciones" : byDrink ? "Maridajes por bebida" : (ingredient ? "Recetas con "+ingredient.name : "Recetas");
   const items = combinations.filter(item => {
     if (state.level !== "Todas" && item.level !== state.level) return false;
     if (favorites) return saved.has(item.key);
     if (lab) return item.personal;
     if (byDrink) return Boolean(item.drink) && normalize(item.drink).includes(query);
-    return item.ingredient.id === state.selected;
+    return item.ingredient.id===state.selected || (ingredient && combinationUsesIngredient(item,ingredient));
   });
   const status = byId("status");
   const fromHome=state.view==="explore" && ingredient && (state.level==="Todas" || state.level==="Clásica") ? recipesForIngredient(ingredient) : [];
@@ -1279,13 +1280,51 @@ updateMatchChoices();
 
 
 const homeRecipes=JSON.parse(byId("homeRecipes").textContent);
+
+const ingredientVariants = [
+  ["aguacate","palta"],["melocoton","durazno"],["fresa","frutilla"],
+  ["patata","papa"],["pina","anana"],["gamba","langostino"],
+  ["calabaza butternut","zapallo","calabaza"],["boniato","batata"],
+  ["calabacin","zucchini","zapallito"],["pimiento verde","morron verde"],
+  ["champinon","hongo portobello","portobello"],["remolacha roja","remolacha"],
+  ["platano","banana"],["guisante","arveja"],["queso de cabra","queso caprino"],
+  ["nuez de grenoble y nuez de brasil","nuez de grenoble"],
+  ["pimenton/paprika/pimiento de espelette","pimenton","paprika","pimiento de espelette"],
+  ["mozzarella","muzarella"],["limon","limones"],["esparrago verde","esparrago","esparragos verdes"]
+];
+function recipeWords(value) {
+  return normalize(value).replace(/[^a-z0-9]+/g," ").trim().split(/\s+/).filter(Boolean).map(word=>{
+    if(word.length>4 && word.endsWith("ones")) return word.slice(0,-2);
+    if(word.length>4 && word.endsWith("es") && /(?:champi|mejillon|limon|langostin)/.test(word)) return word.slice(0,-2);
+    return word.length>3 && /[aeiou]s$/.test(word) ? word.slice(0,-1) : word;
+  }).join(" ");
+}
+function ingredientTerms(ingredient) {
+  const name=normalize(ingredient.name);
+  const catalog=matchCatalog.find(item=>normalize(matchName(item))===name);
+  const lookup=[name,catalog && normalize(catalog.name)].filter(Boolean);
+  for (const group of ingredientVariants) {
+    if (group.some(alias=>lookup.includes(alias))) lookup.push(...group);
+  }
+  return new Set(lookup.map(recipeWords));
+}
+function containsIngredient(value,terms) {
+  const words=" "+recipeWords(value)+" ";
+  return [...terms].some(term=>term && words.includes(" "+term+" "));
+}
+function combinationUsesIngredient(combination,ingredient) {
+  const terms=ingredientTerms(ingredient);
+  const recipe=combination.recipe;
+  const food=recipe ? recipe.ingredients : [combination.ingredient.name,combination.name,combination.dish];
+  return food.some(value=>containsIngredient(value,terms));
+}
 function recipesForIngredient(ingredient) {
-  const key=normalize(ingredient.name);
-  const catalog=matchCatalog.find(item=>normalize(matchName(item))===key);
-  const name=catalog ? normalize(catalog.name) : key;
-  const aliases=new Set([key,name,matchSynonyms.get(key)]);
-  const chosen=matchMenus.filter(([group])=>group.includes(catalog?.id)).map(([,recipeId])=>recipeId);
-  return homeRecipes.filter(recipe=>chosen.includes(recipe.id) || recipe.needs.some(group=>group.some(ingredient=>aliases.has(ingredient))));
+  const terms=ingredientTerms(ingredient);
+  const catalog=matchCatalog.find(item=>normalize(matchName(item))===normalize(ingredient.name));
+  const associated=new Set(matchMenus.filter(([group])=>group.includes(catalog?.id)).map(([,recipeId])=>recipeId));
+  return homeRecipes.filter(recipe=>associated.has(recipe.id) ||
+    recipe.ingredients.some(value=>containsIngredient(value,terms)) ||
+    recipe.needs.some(group=>group.some(value=>containsIngredient(value,terms))));
 }
 const homeLabels={"pina":"piña","jamon cocido":"jamón cocido","limon":"limón","esparrago verde":"espárragos verdes"};
 function homeLabel(name){return homeLabels[name] || name;}
