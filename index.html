@@ -80,6 +80,8 @@ footer{border-top:1px solid var(--line);padding:18px 0 27px;color:var(--muted);f
 .home-form{margin-top:12px}.home-equipment{border:0;padding:0;margin:0}.home-equipment legend{font-size:.85rem;font-weight:650}.home-equipment label{color:var(--ink);display:flex;align-items:center;gap:7px;min-height:40px;margin:0}.home-equipment input{width:20px;height:20px}.home-result{max-width:680px;margin-top:12px}.home-result li{margin-bottom:5px}
 
 .home-alternatives{margin-top:14px}.home-alternatives article{margin-top:10px}
+
+.explore-more{margin:0 0 16px}
 </style>
 </head>
 <body>
@@ -125,6 +127,7 @@ footer{border-top:1px solid var(--line);padding:18px 0 27px;color:var(--muted);f
 <section id="catalog" aria-labelledby="ingredientTitle">
   <div class="section-title"><h2 id="ingredientTitle">Ingredientes</h2><p class="count" id="ingredientCount"></p></div>
   <div class="ingredients" id="ingredients"></div>
+  <button id="exploreMore" class="action secondary explore-more" type="button" hidden>Ver más ingredientes</button>
 </section>
 <section id="workspace" aria-label="Mis fichas" hidden>
 <div class="tools"><button id="newEntry" type="button" class="action">Crear ficha</button></div>
@@ -676,6 +679,11 @@ let editing = null;
 
 function rebuildCatalog() {
   const personalIngredients = new Map(knowledge.ingredients.map(item => [normalize(item.name), item]));
+  for (const entry of matchCatalog) {
+    const name=matchName(entry);
+    const key=normalize(name);
+    if (!personalIngredients.has(key)) personalIngredients.set(key,{id:"catalog:"+entry.id,name,profile:entry.chapter || "Hortalizas",symbol:"✦",color:"#e1cf9f",combinations:[]});
+  }
   const extra = personal.map(item => {
     const name = normalize(item.ingredient);
     if (!personalIngredients.has(name)) {
@@ -713,9 +721,17 @@ function saveWorkspace(message, feedback = byId("localFeedback")) {
     feedback.textContent = "Cambios en esta sesión. El navegador no pudo guardarlos.";
   }
 }
+let exploreLimit=12;
 function matches() {
-  const query = normalize(state.query.trim());
-  return ingredients.filter(ingredient => normalize(ingredient.name).includes(query));
+  const terms=searchTermsForExplore(state.query);
+  return ingredients.filter(ingredient=>terms.some(term=>normalize(ingredient.name).includes(term)))
+    .sort((a,b)=>Number(terms.includes(normalize(b.name)))-Number(terms.includes(normalize(a.name))));
+}
+function searchTermsForExplore(value) {
+  const query=normalize(value.trim());
+  const alias=matchSynonyms.get(query);
+  const local=[...starterNames].find(([name])=>normalize(name)===query);
+  return [query,alias,local && normalize(local[1])].filter(term=>typeof term==="string");
 }
 function node(tag, name, value) {
   const element = document.createElement(tag);
@@ -738,8 +754,10 @@ function renderIngredients() {
   const container = byId("ingredients");
   const focusKey = container.contains(document.activeElement) ? document.activeElement.dataset.focusKey : "";
   const visible = matches();
-  byId("ingredientCount").textContent = visible.length + (visible.length === 1 ? " ingrediente" : " ingredientes");
-  container.replaceChildren(...visible.map(ingredient => {
+  const shown=Math.min(visible.length,exploreLimit);
+  byId("ingredientCount").textContent=visible.length>shown ? "Mostrando "+shown+" de "+visible.length+" ingredientes" : visible.length+(visible.length===1?" ingrediente":" ingredientes");
+  byId("exploreMore").hidden=shown>=visible.length;
+  container.replaceChildren(...visible.slice(0,shown).map(ingredient => {
     const button = toggle("", ingredient.id === state.selected, () => {
       state.selected = ingredient.id;
       renderIngredients();
@@ -756,6 +774,13 @@ function renderIngredients() {
   }));
   preserveFocus(container, focusKey);
 }
+byId("exploreMore").addEventListener("click",()=>{
+  const items=matches();
+  const firstAdded=items[exploreLimit];
+  exploreLimit+=24;
+  renderIngredients();
+  if(firstAdded) preserveFocus(byId("ingredients"),firstAdded.id);
+});
 function renderFilters() {
   const container = byId("filters");
   const focusKey = container.contains(document.activeElement) ? document.activeElement.dataset.focusKey : "";
@@ -871,7 +896,9 @@ function renderCards() {
     return item.ingredient.id === state.selected;
   });
   const status = byId("status");
-  status.textContent = items.length + (items.length === 1 ? " combinación" : " combinaciones");
+  const fromHome=state.view==="explore" && ingredient && (state.level==="Todas" || state.level==="Clásica") ? recipesForIngredient(ingredient) : [];
+  const total=items.length+fromHome.length;
+  status.textContent=total+(total===1?" ficha":" fichas");
   const empty = favorites && !saved.size
     ? "Tocá el corazón de una ficha para guardarla en este navegador."
     : lab && !personal.length
@@ -880,8 +907,12 @@ function renderCards() {
         ? "No encontramos maridajes con esa bebida y ese filtro."
         : state.view === "explore" && !ingredient
           ? "No encontramos ese ingrediente. Probá con otro nombre o limpiá la búsqueda."
-          : "No hay combinaciones para este filtro.";
-  byId("cards").replaceChildren(...(items.length ? items.map(item => card(item)) : [node("p", "empty", empty)]));
+          : state.view==="explore" && state.level==="Todas"
+            ? "Todavía no hay una receta desarrollada para este ingrediente. Podés consultar sus afinidades."
+            : "No hay combinaciones para este filtro.";
+  const results=items.map(item=>card(item));
+  results.push(...fromHome.map(recipe=>homeRecipeCard({recipe,chosen:recipe.needs.map(group=>group[0])},byId("localFeedback"),false)));
+  byId("cards").replaceChildren(...(results.length?results:[node("p","empty",empty)]));
 }
 function setView(view) {
   const reading = view === "book";
@@ -923,8 +954,9 @@ function updateQuery(value) {
     renderCards();
     return;
   }
+  exploreLimit=12;
   const visible = matches();
-  if (!visible.some(ingredient => ingredient.id === state.selected)) {
+  if (!visible.slice(0,exploreLimit).some(ingredient => ingredient.id === state.selected)) {
     state.selected = visible[0]?.id || "";
   }
   renderIngredients();
@@ -1247,6 +1279,14 @@ updateMatchChoices();
 
 
 const homeRecipes=JSON.parse(byId("homeRecipes").textContent);
+function recipesForIngredient(ingredient) {
+  const key=normalize(ingredient.name);
+  const catalog=matchCatalog.find(item=>normalize(matchName(item))===key);
+  const name=catalog ? normalize(catalog.name) : key;
+  const aliases=new Set([key,name,matchSynonyms.get(key)]);
+  const chosen=matchMenus.filter(([group])=>group.includes(catalog?.id)).map(([,recipeId])=>recipeId);
+  return homeRecipes.filter(recipe=>chosen.includes(recipe.id) || recipe.needs.some(group=>group.some(ingredient=>aliases.has(ingredient))));
+}
 const homeLabels={"pina":"piña","jamon cocido":"jamón cocido","limon":"limón","esparrago verde":"espárragos verdes"};
 function homeLabel(name){return homeLabels[name] || name;}
 function homeMatch() {
